@@ -1,27 +1,56 @@
 const jwt = require("jsonwebtoken");
+const mongoose = require("mongoose");
+const Donation = require("./models/Donation");
 
-// Sets up Socket.io auth (token passed in `auth.token`) and puts every
-// connected user into a personal room `user:<id>` so notify.js can push
-// events straight to them, plus lets clients join `donation:<id>` rooms
-// to watch a single delivery's live volunteer location.
 function initSocket(io) {
   io.use((socket, next) => {
     try {
       const token = socket.handshake.auth?.token;
-      if (!token) return next(); // allow anonymous connections too (e.g. public tracking page)
+      if (!token) return next(new Error("Authentication required"));
       const decoded = jwt.verify(token, process.env.JWT_SECRET);
       socket.userId = decoded.id;
+      socket.userRole = decoded.role;
       next();
     } catch (err) {
-      next(); // invalid token -> connect anonymously rather than crash the socket
+      next(new Error("Invalid authentication"));
     }
   });
 
   io.on("connection", (socket) => {
     if (socket.userId) socket.join(`user:${socket.userId}`);
 
-    socket.on("watch_donation", (donationId) => {
-      socket.join(`donation:${donationId}`);
+    socket.on("watch_donation", async (donationId, callback) => {
+      try {
+        if (!mongoose.isValidObjectId(donationId)) {
+          throw new Error("Invalid donation");
+        }
+
+        const donation = await Donation.findById(donationId)
+          .select("host ngo volunteer status volunteerLocation")
+          .lean();
+
+        const userId = String(socket.userId);
+        const allowed =
+          donation &&
+          (socket.userRole === "admin" ||
+            String(donation.host) === userId ||
+            String(donation.ngo) === userId ||
+            String(donation.volunteer) === userId);
+
+        if (!allowed) {
+          throw new Error("Not authorized to watch this donation");
+        }
+
+        socket.join(`donation:${donationId}`);
+        socket.emit("tracking_snapshot", {
+          donationId: String(donation._id),
+          status: donation.status,
+          volunteerLocation: donation.volunteerLocation || null,
+        });
+        if (callback) callback({ ok: true });
+      } catch (err) {
+        if (callback) callback({ ok: false, message: err.message });
+      }
     });
 
     socket.on("unwatch_donation", (donationId) => {

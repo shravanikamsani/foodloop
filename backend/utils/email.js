@@ -11,7 +11,7 @@ const transporter = nodemailer.createTransport({
 const sendEmail = async ({ to, subject, html, text }) => {
   try {
     const info = await transporter.sendMail({
-      from: `"Food Rescue Platform" <${process.env.EMAIL_USER}>`,
+      from: `"Food Loop Platform" <${process.env.EMAIL_USER}>`,
       to,
       subject,
       text,

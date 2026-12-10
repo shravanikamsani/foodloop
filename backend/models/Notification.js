@@ -20,6 +20,7 @@ const notificationSchema = new mongoose.Schema(
         "donation_accepted",
         "volunteer_assigned",
         "pickup_verified",
+        "picked_up",
         "delivered",
         "food_reached_ngo",
       ],

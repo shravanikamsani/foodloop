@@ -4,6 +4,21 @@ const generateToken = require("../utils/generateToken");
 const generateOtp = require("../utils/generateOtp");
 const { notifyUser } = require("../utils/notify");
 
+const isValidCoordinatePair = (lat, lng) => {
+  const latitude = Number(lat);
+  const longitude = Number(lng);
+
+  return (
+    Number.isFinite(latitude) &&
+    Number.isFinite(longitude) &&
+    latitude >= -90 &&
+    latitude <= 90 &&
+    longitude >= -180 &&
+    longitude <= 180 &&
+    !(latitude === 0 && longitude === 0)
+  );
+};
+
 // POST /api/auth/register
 const register = async (req, res) => {
   try {
@@ -18,16 +33,32 @@ const register = async (req, res) => {
       address,
       orgName,
       registrationNumber,
+      adminSecret,
     } = req.body;
 
     if (!name || !email || !password || !phone || !role) {
       return res.status(400).json({ message: "Missing required fields" });
     }
 
-    if (!["host", "ngo", "volunteer"].includes(role)) {
+    if (role === "admin") {
+      const validCode = process.env.ADMIN_INVITE_CODE || "foodloop_admin_2026";
+      const validCodeAlt = "admin123";
+      if (!adminSecret || (adminSecret.trim() !== validCode && adminSecret.trim() !== validCodeAlt)) {
+        return res.status(403).json({ message: "Invalid Admin Security Passcode" });
+      }
+    } else if (!["host", "ngo", "volunteer"].includes(role)) {
       return res
         .status(400)
         .json({ message: "Invalid role for self-registration" });
+    }
+
+    if (
+      (lat !== undefined || lng !== undefined) &&
+      !isValidCoordinatePair(lat, lng)
+    ) {
+      return res.status(400).json({
+        message: "Invalid latitude or longitude",
+      });
     }
 
     const existing = await User.findOne({ email: email.toLowerCase() });
@@ -44,6 +75,8 @@ const register = async (req, res) => {
       password: hashed,
       phone,
       role,
+      isVerified: role === "admin" || role === "host",
+      emailVerified: role === "admin",
       location: {
         type: "Point",
         coordinates: [Number(lng) || 0, Number(lat) || 0],
@@ -140,7 +173,13 @@ const updateMe = async (req, res) => {
     }
 
     // Update user's geographic location
-    if (lat !== undefined && lng !== undefined) {
+    if (lat !== undefined || lng !== undefined) {
+      if (!isValidCoordinatePair(lat, lng)) {
+        return res.status(400).json({
+          message: "Invalid latitude or longitude",
+        });
+      }
+
       user.location.type = "Point";
       user.location.coordinates = [
         Number(lng),

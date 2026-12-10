@@ -15,6 +15,8 @@ const donationRoutes = require("./routes/donationRoutes");
 const adminRoutes = require("./routes/adminRoutes");
 const dashboardRoutes = require("./routes/dashboardRoutes");
 const feedbackRoutes = require("./routes/feedbackRoutes");
+const predictionRoutes = require("./routes/predictionRoutes");
+const qrRoutes = require("./routes/qrRoutes");
 
 connectDB();
 
@@ -30,6 +32,8 @@ app.use("/api/donations", donationRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api/dashboard", dashboardRoutes);
 app.use("/api/feedback", feedbackRoutes);
+app.use("/api/prediction", predictionRoutes);
+app.use("/api/qr", qrRoutes);
 
 // 404 + error handling
 app.use((req, res) => res.status(404).json({ message: "Route not found" }));
@@ -45,7 +49,7 @@ setIO(io);
 app.set("io", io);
 
 const PORT = process.env.PORT || 5000;
-server.listen(PORT, () => console.log(`Food Rescue API running on port ${PORT}`));
+server.listen(PORT, () => console.log(`Food Loop API running on port ${PORT}`));
 
 // Auto-expire donations that passed their best-before time without being claimed
 startExpirySweep();

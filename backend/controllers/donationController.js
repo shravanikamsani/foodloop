@@ -1,9 +1,32 @@
-﻿const Donation = require("../models/Donation");
+const Donation = require("../models/Donation");
 const User = require("../models/User");
 const generateOtp = require("../utils/generateOtp");
 const { notifyUser } = require("../utils/notify");
+const {
+  generateTrackingCode,
+  generateVerificationToken,
+  buildQRPayload,
+  generateQRCodeDataUrl,
+} = require("../utils/qrHelper");
 
 const RADIUS_KM = Number(process.env.MATCH_RADIUS_KM) || 25;
+
+const isValidCoordinates = (coordinates) =>
+  Array.isArray(coordinates) &&
+  coordinates.length === 2 &&
+  Number.isFinite(Number(coordinates[0])) &&
+  Number.isFinite(Number(coordinates[1])) &&
+  Number(coordinates[0]) >= -180 &&
+  Number(coordinates[0]) <= 180 &&
+  Number(coordinates[1]) >= -90 &&
+  Number(coordinates[1]) <= 90 &&
+  !(Number(coordinates[0]) === 0 && Number(coordinates[1]) === 0);
+
+const isDonationParticipant = (donation, user) =>
+  user.role === "admin" ||
+  [donation.host, donation.ngo, donation.volunteer]
+    .filter(Boolean)
+    .some((participant) => String(participant._id || participant) === String(user._id));
 
 // ======================================================
 // POST /api/donations
@@ -43,7 +66,12 @@ const createDonation = async (req, res) => {
 
     if (
       !Number.isFinite(latitude) ||
-      !Number.isFinite(longitude)
+      !Number.isFinite(longitude) ||
+      latitude < -90 ||
+      latitude > 90 ||
+      longitude < -180 ||
+      longitude > 180 ||
+      (latitude === 0 && longitude === 0)
     ) {
       return res.status(400).json({
         message: "Invalid latitude or longitude",
@@ -59,6 +87,20 @@ const createDonation = async (req, res) => {
         (Number(hoursValid) || 4) * 60 * 60 * 1000
     );
 
+    const trackingCode = generateTrackingCode();
+    const verificationToken = generateVerificationToken();
+    const now = new Date();
+    const initialLogs = [
+      {
+        stage: "created",
+        timestamp: now,
+        actor: req.user._id,
+        actorRole: "host",
+        method: "system",
+        details: `Donation posted (${quantity})`,
+      },
+    ];
+
     // Save donation location as GeoJSON
     // IMPORTANT: GeoJSON order = [longitude, latitude]
     const donation = await Donation.create({
@@ -70,6 +112,9 @@ const createDonation = async (req, res) => {
       description,
       photoUrl,
       estimatedWeightKg: Number(estimatedWeightKg) || 5,
+      trackingCode,
+      verificationToken,
+      journeyLogs: initialLogs,
 
       location: {
         type: "Point",
@@ -79,6 +124,14 @@ const createDonation = async (req, res) => {
 
       expiresAt,
     });
+
+    try {
+      const qrPayload = buildQRPayload(donation);
+      donation.qrCodeData = await generateQRCodeDataUrl(qrPayload);
+      await donation.save();
+    } catch (qrErr) {
+      console.error("Failed to generate initial QR data URL:", qrErr);
+    }
 
     console.log("========== NEW DONATION ==========");
     console.log("Category:", category);
@@ -95,6 +148,7 @@ const createDonation = async (req, res) => {
     // Find VERIFIED NGOs within 25 KM
     const nearbyNGOs = await User.find({
       role: "ngo",
+      isVerified: true,
 
       location: {
         $nearSphere: {
@@ -154,6 +208,8 @@ const createDonation = async (req, res) => {
 // ======================================================
 const getNearbyDonations = async (req, res) => {
   try {
+    res.set("Cache-Control", "no-store");
+
     const ngo = req.user;
 
     // ---------------------------------------------
@@ -175,11 +231,7 @@ const getNearbyDonations = async (req, res) => {
     // ---------------------------------------------
     // Validate NGO coordinates
     // ---------------------------------------------
-    if (
-      !Number.isFinite(Number(lng)) ||
-      !Number.isFinite(Number(lat)) ||
-      (Number(lng) === 0 && Number(lat) === 0)
-    ) {
+    if (!isValidCoordinates([lng, lat])) {
       return res.status(400).json({
         message:
           "NGO GPS location is missing. Please use current location and save your profile.",
@@ -197,6 +249,16 @@ const getNearbyDonations = async (req, res) => {
     );
     console.log("Radius:", RADIUS_KM, "KM");
 
+    const now = new Date();
+    const totalCount = await Donation.countDocuments({});
+    const pendingCount = await Donation.countDocuments({
+      status: "pending",
+    });
+    const unexpiredPendingCount = await Donation.countDocuments({
+      status: "pending",
+      expiresAt: { $gt: now },
+    });
+
     // ---------------------------------------------
     // Find pending donations within 25 KM
     // ---------------------------------------------
@@ -205,7 +267,7 @@ const getNearbyDonations = async (req, res) => {
 
       // Donation must not be expired
       expiresAt: {
-        $gt: new Date(),
+        $gt: now,
       },
 
       location: {
@@ -226,6 +288,20 @@ const getNearbyDonations = async (req, res) => {
     console.log(
       "Nearby donations found:",
       donations.length
+    );
+    console.log("Pending donations before filters:", pendingCount);
+    console.log(
+      "Pending, unexpired donations before distance filter:",
+      unexpiredPendingCount
+    );
+    console.log(
+      "Nearby exclusions:",
+      JSON.stringify({
+        excludedByStatus: totalCount - pendingCount,
+        excludedByExpiry: pendingCount - unexpiredPendingCount,
+        excludedByDistance:
+          unexpiredPendingCount - donations.length,
+      })
     );
 
     // Print every matched donation location
@@ -286,7 +362,16 @@ const acceptDonation = async (req, res) => {
           status: "accepted",
           ngo: req.user._id,
           acceptedAt: new Date(),
-        
+          $push: {
+            journeyLogs: {
+              stage: "accepted",
+              timestamp: new Date(),
+              actor: req.user._id,
+              actorRole: "ngo",
+              method: "system",
+              details: `Claimed by ${req.user.ngoDetails?.orgName || req.user.name}`,
+            },
+          },
         },
         {
           new: true,
@@ -314,83 +399,150 @@ const acceptDonation = async (req, res) => {
 };
 
 // ======================================================
-// PUT /api/donations/:id/assign-volunteer
-// NGO assigns volunteer
+// PUT /api/donations/:id/offer-transportation
+// NGO posts a transportation offer for volunteers
 // ======================================================
-const assignVolunteer = async (req, res) => {
+const offerTransportation = async (req, res) => {
   try {
-    const { volunteerId } = req.body;
+    const rawTransportationCharge = req.body.transportationCharge;
+    const transportationCharge =
+      rawTransportationCharge === undefined
+        ? 0
+        : Number(rawTransportationCharge);
 
-    const volunteer = await User.findOne({
-      _id: volunteerId,
-      role: "volunteer",
-      isVerified: true,
-    });
-
-    if (!volunteer) {
-      return res.status(404).json({
-        message: "Verified volunteer not found",
+    if (
+      (rawTransportationCharge !== undefined &&
+        ((typeof rawTransportationCharge !== "number" &&
+          typeof rawTransportationCharge !== "string") ||
+          String(rawTransportationCharge).trim() === "")) ||
+      !Number.isFinite(transportationCharge) ||
+      transportationCharge < 0
+    ) {
+      return res.status(400).json({
+        message: "A valid non-negative transportation charge is required",
       });
     }
 
-    // Generate fresh 4-digit pickup OTP
-    const otp = generateOtp();
-
-    const donation =
-      await Donation.findOneAndUpdate(
-        {
-          _id: req.params.id,
-          ngo: req.user._id,
-          status: "accepted",
-        },
-        {
-          status: "assigned",
-          volunteer: volunteerId,
-          assignedAt: new Date(),
-          otp: otp,
-        },
-        {
-          new: true,
-        }
-      );
+    const donation = await Donation.findOneAndUpdate(
+      {
+        _id: req.params.id,
+        ngo: req.user._id,
+        status: "accepted",
+        transportationOfferOpen: { $ne: true },
+      },
+      {
+        transportationCharge,
+        transportationOfferOpen: true,
+      },
+      { new: true }
+    );
 
     if (!donation) {
       return res.status(404).json({
         message:
-          "Donation not found or not in an assignable state",
+          "Donation not found or not available for a transportation offer",
       });
     }
 
-   const host = await User.findById(donation.host).select("name");
-
-await notifyUser({
-  userId: donation.host,
-  donationId: donation._id,
-  type: "volunteer_assigned",
-  message: `NGO ${req.user.name} has accepted your food donation. Volunteer ${volunteer.name} will come to pick it up. Your pickup OTP is ${otp}. Please share this OTP with the volunteer at pickup.`,
-});
-
-await notifyUser({
-  userId: volunteer._id,
-  donationId: donation._id,
-  type: "volunteer_assigned",
-  message: `NGO ${req.user.name} has assigned you to collect a food donation from host ${host?.name || "the host"}. Please pick up the food from the host and deliver it to NGO ${req.user.name}. The pickup OTP will be provided by the host at pickup.`,
-});
-   
-   
     res.json({
       donation,
-      message: "Volunteer assigned successfully. Pickup OTP sent to host and task details sent to volunteer.",
+      message: "Transportation offer posted for verified volunteers",
     });
   } catch (err) {
-    console.error(
-      "Assign volunteer error:",
-      err
-    );
-
+    console.error("Transportation offer error:", err);
     res.status(500).json({
       message: err.message,
     });
+  }
+};
+
+// ======================================================
+// GET /api/donations/volunteers/offers
+// Verified volunteers browse open transportation offers
+// ======================================================
+const getTransportationOffers = async (req, res) => {
+  try {
+    const donations = await Donation.find({
+      status: "accepted",
+      transportationOfferOpen: true,
+      expiresAt: { $gt: new Date() },
+    })
+      .populate("host", "name phone")
+      .populate("ngo", "name location ngoDetails.orgName")
+      .sort("-updatedAt");
+
+    res.json({ donations });
+  } catch (err) {
+    console.error("Get transportation offers error:", err);
+    res.status(500).json({ message: err.message });
+  }
+};
+
+// ======================================================
+// PUT /api/donations/:id/accept-transport-offer
+// A volunteer claims an open offer; first claim wins
+// ======================================================
+const acceptTransportationOffer = async (req, res) => {
+  try {
+    const otp = generateOtp();
+    const donation = await Donation.findOneAndUpdate(
+      {
+        _id: req.params.id,
+        status: "accepted",
+        transportationOfferOpen: true,
+        expiresAt: { $gt: new Date() },
+      },
+      {
+        status: "assigned",
+        volunteer: req.user._id,
+        transportationOfferOpen: false,
+        assignmentConfirmed: true,
+        assignedAt: new Date(),
+        otp,
+        $push: {
+          journeyLogs: {
+            stage: "assigned",
+            timestamp: new Date(),
+            actor: req.user._id,
+            actorRole: "volunteer",
+            method: "system",
+            details: `Transportation offer accepted by volunteer ${req.user.name}`,
+          },
+        },
+      },
+      { new: true }
+    );
+
+    if (!donation) {
+      return res.status(409).json({
+        message: "This transportation offer is no longer available",
+      });
+    }
+
+    const [host, ngo] = await Promise.all([
+      User.findById(donation.host).select("name"),
+      User.findById(donation.ngo).select("name"),
+    ]);
+    await notifyUser({
+      userId: donation.host,
+      donationId: donation._id,
+      type: "volunteer_assigned",
+      message: `Volunteer ${req.user.name} accepted the transportation offer from ${ngo?.name || "the NGO"}. Your pickup OTP is ${otp}. Please share this OTP with the volunteer at pickup.`,
+    });
+    await notifyUser({
+      userId: donation.ngo,
+      donationId: donation._id,
+      type: "volunteer_assigned",
+      message: `Volunteer ${req.user.name} accepted your transportation offer for the donation from ${host?.name || "the host"}.`,
+    });
+
+    res.json({
+      donation,
+      message: "Transportation offer accepted. Pickup OTP has been sent to the host.",
+    });
+  } catch (err) {
+    console.error("Accept transportation offer error:", err);
+    res.status(500).json({ message: err.message });
   }
 };
 
@@ -428,6 +580,9 @@ const confirmAssignment = async (req, res) => {
       message: `Volunteer ${req.user.name} has confirmed the assignment for your food donation. Your pickup OTP is ${donation.otp}. Please share this OTP with the volunteer when they arrive to collect the food.`,
     });
 
+    donation.assignmentConfirmed = true;
+    await donation.save();
+
     res.json({
       message: "Assignment confirmed. Pickup OTP has been sent to the host.",
       donation,
@@ -450,18 +605,27 @@ const updateVolunteerLocation = async (
 ) => {
   try {
     const { lat, lng } = req.body;
+    const latitude = Number(lat);
+    const longitude = Number(lng);
+
+    if (!isValidCoordinates([longitude, latitude])) {
+      return res.status(400).json({
+        message: "Invalid volunteer latitude or longitude",
+      });
+    }
 
     const donation =
       await Donation.findOneAndUpdate(
         {
           _id: req.params.id,
           volunteer: req.user._id,
+          status: { $in: ["assigned", "picked_up"] },
         },
         {
           volunteerLocation: {
             coordinates: [
-              Number(lng),
-              Number(lat),
+              longitude,
+              latitude,
             ],
             updatedAt: new Date(),
           },
@@ -477,12 +641,20 @@ const updateVolunteerLocation = async (
       });
     }
 
+    if (!isValidCoordinates(donation.volunteerLocation.coordinates)) {
+      return res.status(500).json({ message: "Invalid volunteer location" });
+    }
+
     const io = req.app.get("io");
 
     if (io) {
       io.to(`donation:${donation._id}`).emit(
         "volunteer_location",
-        donation.volunteerLocation
+        {
+          donationId: String(donation._id),
+          status: donation.status,
+          ...donation.volunteerLocation.toObject(),
+        }
       );
     }
 
@@ -544,7 +716,13 @@ const verifyPickup = async (req, res) => {
 
     await donation.save();
 
-    
+    const io = req.app.get("io");
+    if (io) {
+      io.to(`donation:${donation._id}`).emit("tracking_status", {
+        donationId: String(donation._id),
+        status: donation.status,
+      });
+    }
 
     res.json({
       donation,
@@ -590,6 +768,14 @@ const markDelivered = async (req, res) => {
       });
     }
 
+    const io = req.app.get("io");
+    if (io) {
+      io.to(`donation:${donation._id}`).emit("tracking_stopped", {
+        donationId: String(donation._id),
+        status: donation.status,
+      });
+    }
+
     await notifyUser({
   userId: donation.host,
   donationId: donation._id,
@@ -614,6 +800,38 @@ const markDelivered = async (req, res) => {
 };
 
 // ======================================================
+// PUT /api/donations/:id/confirm-receipt
+// NGO confirms delivery
+// ======================================================
+const confirmReceipt = async (req, res) => {
+  try {
+    const donation = await Donation.findOneAndUpdate(
+      {
+        _id: req.params.id,
+        ngo: req.user._id,
+        status: "delivered",
+      },
+      { receivedAt: new Date() },
+      { new: true }
+    );
+
+    if (!donation) {
+      return res.status(404).json({
+        message: "Delivered donation not found or not assigned to this NGO",
+      });
+    }
+
+    res.json({
+      donation,
+      message: "Donation receipt confirmed",
+    });
+  } catch (err) {
+    console.error("Confirm receipt error:", err);
+    res.status(500).json({ message: err.message });
+  }
+};
+
+// ======================================================
 // GET /api/donations/mine
 // Role-aware donation history
 // ======================================================
@@ -630,11 +848,11 @@ const getMyDonations = async (req, res) => {
         .populate("host", "name phone")
         .populate(
           "ngo",
-          "name ngoDetails.orgName"
+          "name location ngoDetails.orgName"
         )
         .populate(
           "volunteer",
-          "name phone"
+          "name phone location"
         )
         .sort("-createdAt");
 
@@ -669,17 +887,29 @@ const getDonationById = async (req, res) => {
         )
         .populate(
           "ngo",
-          "name ngoDetails.orgName"
+          "name location ngoDetails.orgName"
         )
         .populate(
           "volunteer",
-          "name phone"
+          "name phone location"
         );
 
     if (!donation) {
       return res.status(404).json({
         message: "Donation not found",
       });
+    }
+
+    if (!isDonationParticipant(donation, req.user)) {
+      return res.status(403).json({ message: "Not authorized to view this donation" });
+    }
+
+    if (!donation.trackingCode || !donation.qrCodeData) {
+      if (!donation.trackingCode) donation.trackingCode = generateTrackingCode();
+      if (!donation.verificationToken) donation.verificationToken = generateVerificationToken();
+      const payload = buildQRPayload(donation);
+      donation.qrCodeData = await generateQRCodeDataUrl(payload);
+      await donation.save();
     }
 
     res.json({
@@ -698,35 +928,6 @@ const getDonationById = async (req, res) => {
 };
 
 // ======================================================
-// GET /api/donations/volunteers/available
-// NGO gets available verified volunteers
-// ======================================================
-const getAvailableVolunteers = async (
-  req,
-  res
-) => {
-  try {
-    const volunteers =
-      await User.find({
-        role: "volunteer",
-        isVerified: true,
-      }).select("name phone");
-
-    res.json({
-      volunteers,
-    });
-  } catch (err) {
-    console.error(
-      "Get volunteers error:",
-      err
-    );
-
-    res.status(500).json({
-      message: err.message,
-    });
-  }
-};
-
 // ======================================================
 // EXPORTS
 // ======================================================
@@ -734,14 +935,14 @@ module.exports = {
   createDonation,
   getNearbyDonations,
   acceptDonation,
-  assignVolunteer,
+  offerTransportation,
+  getTransportationOffers,
+  acceptTransportationOffer,
   confirmAssignment,
   updateVolunteerLocation,
   verifyPickup,
   markDelivered,
+  confirmReceipt,
   getMyDonations,
   getDonationById,
-  getAvailableVolunteers,
 };
-
-

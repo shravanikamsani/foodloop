@@ -32,6 +32,7 @@ router.get(
   "/nearby",
   protect,
   authorize("ngo"),
+  requireVerified,
   ctrl.getNearbyDonations
 );
 
@@ -46,15 +47,15 @@ router.get(
 );
 
 // ======================================================
-// NGO
-// Get available verified volunteers
+// VOLUNTEER
+// Browse open transportation offers
 // ======================================================
 router.get(
-  "/volunteers/available",
+  "/volunteers/offers",
   protect,
-  authorize("ngo"),
+  authorize("volunteer"),
   requireVerified,
-  ctrl.getAvailableVolunteers
+  ctrl.getTransportationOffers
 );
 
 // ======================================================
@@ -81,14 +82,26 @@ router.put(
 
 // ======================================================
 // NGO
-// Assign volunteer to accepted donation
+// Post a transportation offer for a donation
 // ======================================================
 router.put(
-  "/:id/assign-volunteer",
+  "/:id/offer-transportation",
   protect,
   authorize("ngo"),
   requireVerified,
-  ctrl.assignVolunteer
+  ctrl.offerTransportation
+);
+
+// ======================================================
+// VOLUNTEER
+// Accept an open transportation offer
+// ======================================================
+router.put(
+  "/:id/accept-transport-offer",
+  protect,
+  authorize("volunteer"),
+  requireVerified,
+  ctrl.acceptTransportationOffer
 );
 
 // ======================================================
@@ -139,6 +152,18 @@ router.put(
   authorize("volunteer"),
   requireVerified,
   ctrl.markDelivered
+);
+
+// ======================================================
+// NGO
+// Confirm receipt of a delivered donation
+// ======================================================
+router.put(
+  "/:id/confirm-receipt",
+  protect,
+  authorize("ngo"),
+  requireVerified,
+  ctrl.confirmReceipt
 );
 
 module.exports = router;

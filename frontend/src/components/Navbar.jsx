@@ -84,11 +84,18 @@ const Navbar = () => {
             </>
           ) : (
             <>
-              <Link to="/impact" className="text-gray-600 hover:text-brand-700 font-medium">
+              <Link to="/impact" className="text-gray-600 hover:text-brand-700 font-medium hidden sm:inline">
                 Impact
               </Link>
               <Link to="/login" className="text-gray-600 hover:text-brand-700 font-medium">
-                Login
+                Log in
+              </Link>
+              <Link
+                to="/login?role=admin"
+                className="text-purple-700 hover:text-purple-900 font-semibold flex items-center gap-1 text-xs bg-purple-50 hover:bg-purple-100 border border-purple-200 px-2.5 py-1.5 rounded-lg transition-colors"
+                title="Admin Control Center Sign In"
+              >
+                <span>🛡️</span> Admin
               </Link>
               <Link to="/register" className="btn-primary !px-4 !py-2 text-sm">
                 Sign up

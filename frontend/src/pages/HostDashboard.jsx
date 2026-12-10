@@ -1,7 +1,10 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useRef } from "react";
 import api from "../api/axios";
 import DonationCard from "../components/DonationCard";
+import LiveTrackingPanel from "../components/LiveTrackingPanel";
 import RoleBanner from "../components/RoleBanner";
+import DonationQRModal from "../components/DonationQRModal";
+import FoodDemandPredictionSection from "../components/FoodDemandPredictionSection";
 
 const emptyForm = {
   category: "",
@@ -21,6 +24,24 @@ const HostDashboard = () => {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [qrModalDonation, setQrModalDonation] = useState(null);
+  const [isQRModalOpen, setIsQRModalOpen] = useState(false);
+  const formRef = useRef(null);
+
+  const handlePrefillDonation = (prefillData) => {
+    setForm((prev) => ({
+      ...prev,
+      category: prefillData.category || prev.category,
+      foodType: prefillData.foodType || prev.foodType,
+      foodCategory: prefillData.foodCategory || prev.foodCategory,
+      quantity: prefillData.quantity || prev.quantity,
+      quantityUnit: prefillData.quantityUnit || prev.quantityUnit,
+      description: prefillData.description || prev.description,
+    }));
+    if (formRef.current) {
+      formRef.current.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  };
 
   const loadMine = async () => {
     const res = await api.get("/donations/mine");
@@ -151,6 +172,7 @@ const HostDashboard = () => {
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
         <form
+          ref={formRef}
           onSubmit={submit}
           className="card-premium p-6 space-y-4 lg:col-span-1 h-fit"
         >
@@ -439,15 +461,37 @@ const HostDashboard = () => {
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               {donations.map((d) => (
-                <DonationCard
-                  key={d._id}
-                  donation={d}
-                />
+                <div key={d._id}>
+                  <DonationCard
+                    donation={d}
+                    onViewQR={(donation) => {
+                      setQrModalDonation(donation);
+                      setIsQRModalOpen(true);
+                    }}
+                  />
+                  {["assigned", "picked_up"].includes(d.status) &&
+                    d.volunteer && <LiveTrackingPanel donation={d} />}
+                </div>
               ))}
             </div>
           )}
         </div>
       </div>
+
+      {/* FOOD DEMAND FORECAST SECTION */}
+      <div className="mt-12">
+        <FoodDemandPredictionSection onPrefillDonation={handlePrefillDonation} />
+      </div>
+
+      {/* QR MODAL */}
+      <DonationQRModal
+        donation={qrModalDonation}
+        isOpen={isQRModalOpen}
+        onClose={() => {
+          setIsQRModalOpen(false);
+          setQrModalDonation(null);
+        }}
+      />
     </div>
   );
 };

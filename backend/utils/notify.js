@@ -28,16 +28,16 @@ console.log(
   `[NOTIFY] user=${userId} name=${recipient?.name} email=${recipient?.email}`
 );
     if (recipient && recipient.email) {
-      const subject = `Food Rescue: ${type.replace(/_/g, " ").toUpperCase()}`;
+      const subject = `Food Loop: ${type.replace(/_/g, " ").toUpperCase()}`;
       const html = `
         <div style="font-family: Arial, sans-serif; max-width: 500px; margin: auto; padding: 20px; border: 1px solid #e5e7eb; border-radius: 8px;">
-          <h2 style="color: #16a34a; margin-top: 0;">Food Rescue Alert</h2>
+          <h2 style="color: #16a34a; margin-top: 0;">Food Loop Alert</h2>
           <p>Hello <b>${recipient.name || "User"}</b>,</p>
           <div style="background-color: #f0fdf4; border-left: 4px solid #16a34a; padding: 12px; margin: 16px 0; font-size: 15px;">
             ${message}
           </div>
           <p style="color: #6b7280; font-size: 12px; margin-bottom: 0;">
-            This is an automated real-time notification from the Food Rescue system.
+            This is an automated real-time notification from the Food Loop system.
           </p>
         </div>
       `;
